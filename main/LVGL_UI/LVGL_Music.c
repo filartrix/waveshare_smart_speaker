@@ -83,6 +83,11 @@ LV_IMG_DECLARE(img_lv_demo_music_btn_list_pause);
 static void rebuild_list_folders(void);
 static void rebuild_list_files(uint16_t folder_idx);
 
+/* NFC-triggered folder playback (thread-safe: set from NFC task,
+   consumed from LVGL timer_cb running on the main-loop task) */
+static char  nfc_requested_folder[50] = {0};
+static volatile bool nfc_play_request = false;
+
 void refresh_screen() {
     lv_obj_t *screen = lv_scr_act();
     lv_obj_invalidate(screen);
@@ -556,7 +561,20 @@ void timer_cb(lv_timer_t * t)
   if(Music_Next_Flag){
     Music_Next_Flag = 0;                                      
     _lv_demo_music_album_next(true);  
-  }                 
+  }
+
+  /* Handle NFC folder-play requests (set from NFC_Task on another core) */
+  if (nfc_play_request) {
+    nfc_play_request = false;
+    for (uint16_t i = 0; i < Folder_Count; i++) {
+      if (strcmp(Folder_Name[i], nfc_requested_folder) == 0) {
+        rebuild_list_files(i);
+        if (Folder_TrackCount[i] > 0)
+          _lv_demo_music_play(Folder_TrackStart[i]);
+        break;
+      }
+    }
+  }
 }
 static lv_obj_t * panel;
 static lv_obj_t * slider;        
@@ -996,6 +1014,14 @@ void LVGL_Pause_Music() {
 }
 void LVGL_volume_adjustment(uint8_t Volume) {
   Volume_adjustment(Volume);                                 
+}
+
+/* Thread-safe request from NFC task — just copies the folder name and
+   sets a flag that timer_cb() will pick up on the LVGL thread. */
+void LVGL_Request_Play_Folder(const char *folder_name) {
+  strncpy(nfc_requested_folder, folder_name, sizeof(nfc_requested_folder) - 1);
+  nfc_requested_folder[sizeof(nfc_requested_folder) - 1] = '\0';
+  nfc_play_request = true;
 }
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

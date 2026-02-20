@@ -67,3 +67,6 @@ void LVGL_Resume_Music();
 void LVGL_Pause_Music();  
 void LVGL_Play_Music(uint32_t ID);  
 void LVGL_volume_adjustment(uint8_t Volume);
+
+/* Called from the NFC task (thread-safe: just sets a flag) */
+void LVGL_Request_Play_Folder(const char *folder_name);

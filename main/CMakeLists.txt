@@ -16,6 +16,7 @@ idf_component_register(
                               "./PCF85063/PCF85063.c"
                               "./BAT_Driver/BAT_Driver.c"
                               "./Wireless/Wireless.c"
+                              "./NFC_Driver/PN532.c"
 
                          INCLUDE_DIRS 
                               "./Audio_Driver" 
@@ -32,5 +33,6 @@ idf_component_register(
                               "./PCF85063"
                               "./BAT_Driver"
                               "./Wireless"
+                              "./NFC_Driver"
                               "."
                        )

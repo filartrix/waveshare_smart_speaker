@@ -7,6 +7,7 @@
 #include "BAT_Driver.h"
 #include "PCM5101.h"
 #include "MIC_Speech.h"
+#include "PN532.h"
 
 void Driver_Loop(void *parameter)
 {
@@ -33,6 +34,14 @@ void Driver_Init(void)
         NULL, 
         3, 
         NULL, 
+        0);
+    xTaskCreatePinnedToCore(
+        NFC_Task,
+        "NFC task",
+        4096,
+        NULL,
+        2,
+        NULL,
         0);
 }
 void app_main(void)
