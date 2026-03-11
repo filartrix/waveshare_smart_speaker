@@ -48,26 +48,29 @@ static uint32_t spectrum_len;
 lv_obj_t * Music_img;
 
 
-char SD_Name[100][100] ;    /* filename only (e.g. "song.mp3") */
-char SD_Dir[100][100];      /* directory for each track (e.g. "/sdcard/Rock") */
-char File_Name[100][100] ;  /* display name without extension */
-char Audio_Name[100] ;         
-uint16_t ACTIVE_TRACK_CNT;      
-uint16_t Audio_energy;         
+#define MAX_FOLDERS          40
+#define MAX_TRACKS_PER_FOLDER 60
+#define MAX_NAME_LEN         100   /* column width — must match MAX_FILE_NAME_SIZE in SD_MMC.c */
 
-/* Folder registry */
-char Folder_Path[20][100];          /* full path of each folder */
-char Folder_Name[20][100];          /* display name of each folder */
-uint16_t Folder_TrackStart[20];     /* global track index where each folder starts */
-uint16_t Folder_TrackCount[20];     /* number of tracks in each folder */
+/* ---- Folder registry (populated once at startup) ---- */
+char Folder_Path[MAX_FOLDERS][MAX_NAME_LEN];
+char Folder_Name[MAX_FOLDERS][MAX_NAME_LEN];
+uint16_t Folder_TrackCount[MAX_FOLDERS];     /* number of tracks in each folder */
 uint16_t Folder_Count = 0;
+
+/* ---- Working set: tracks of the currently-loaded folder (lazy-loaded) ---- */
+static char   SD_Name[MAX_TRACKS_PER_FOLDER][MAX_NAME_LEN];   /* filename on disk */
+static char   File_Name[MAX_TRACKS_PER_FOLDER][MAX_NAME_LEN]; /* display name (no ext) */
+char   Audio_Name[MAX_NAME_LEN];
+static uint16_t current_track_count = 0;
+static int16_t  active_folder_idx = -1;      /* which folder is loaded, -1 = none */
+uint16_t ACTIVE_TRACK_CNT;                   /* = current_track_count (backward compat) */
+uint16_t Audio_energy;
 
 /* Browser state */
 typedef enum { BROWSER_FOLDERS, BROWSER_FILES } browser_mode_t;
 static browser_mode_t browser_mode = BROWSER_FOLDERS;
 static uint16_t browser_folder_idx = 0;
-static uint16_t visible_map[100];   /* visible list position -> global track ID */
-static uint16_t visible_count = 0;
 
 static lv_obj_t * list;
 static lv_style_t style_btn_round;
@@ -79,7 +82,8 @@ static bool first_Flag = false;
 LV_IMG_DECLARE(img_lv_demo_music_btn_list_play);
 LV_IMG_DECLARE(img_lv_demo_music_btn_list_pause);
 
-/* forward declarations for list-rebuild helpers */
+/* forward declarations */
+static void load_folder_tracks(uint16_t folder_idx);
 static void rebuild_list_folders(void);
 static void rebuild_list_files(uint16_t folder_idx);
 
@@ -114,7 +118,7 @@ lv_obj_t * _lv_demo_music_main_create(lv_obj_t * parent)
 {
 
   LVGL_Search_Music();   
-  if(ACTIVE_TRACK_CNT) {                                  
+  if(Folder_Count > 0) {                                  
     lv_style_init(&music_style);
     lv_style_set_text_font(&music_style, font_large);
 
@@ -162,7 +166,8 @@ lv_obj_t * _lv_demo_music_main_create(lv_obj_t * parent)
 
     lv_obj_t * list_box = create_List_box(panel2);
     
-    lv_obj_set_size(list_box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);               
+    lv_obj_set_size(list_box, lv_pct(100), LV_SIZE_CONTENT);
+    lv_obj_add_flag(list_box, LV_OBJ_FLAG_SCROLLABLE);               
     // lv_obj_add_style(list_box, &music_style, 0);
 
     static lv_coord_t grid_2_col_dsc[] = {LV_GRID_FR(1),LV_GRID_FR(1),  LV_GRID_TEMPLATE_LAST};
@@ -460,24 +465,19 @@ lv_obj_t * create_ctrl_box(lv_obj_t * parent)
 
 void track_load(uint32_t id) 
 {
-  /*  id  is now the global track index (into SD_Name[], SD_Dir[]) */
+  /*  id  is a local track index within the currently-loaded folder */
   if(first_Flag) {                                                          
     if(id == track_id) return;                                              
   }
                                                                             
   time_act = 0;                                   
   /* determine direction for the album-art animation */
-  bool next = false;
-  for (uint16_t i = 0; i < visible_count; i++) {
-    if (visible_map[i] == track_id) {
-      uint16_t next_i = (uint16_t)((i + 1) % visible_count);
-      if (visible_map[next_i] == id) next = true;
-      break;
-    }
-  }
+  bool next = (current_track_count > 0) &&
+              (id == (track_id + 1) % current_track_count);
 
-  if(first_Flag || id != track_id) {                                                         
-    _lv_demo_music_list_btn_check(track_id, false);                        
+  if(first_Flag || id != track_id) {
+    if (track_id < current_track_count)
+      _lv_demo_music_list_btn_check(track_id, false);                        
     track_id = id;                                                          
   }
   _lv_demo_music_list_btn_check(id, true);                                  
@@ -569,8 +569,8 @@ void timer_cb(lv_timer_t * t)
     for (uint16_t i = 0; i < Folder_Count; i++) {
       if (strcmp(Folder_Name[i], nfc_requested_folder) == 0) {
         rebuild_list_files(i);
-        if (Folder_TrackCount[i] > 0)
-          _lv_demo_music_play(Folder_TrackStart[i]);
+        if (current_track_count > 0)
+          _lv_demo_music_play(0);   /* play first track in folder */
         break;
       }
     }
@@ -748,12 +748,10 @@ static void rebuild_list_files(uint16_t folder_idx)
 {
     browser_mode = BROWSER_FILES;
     browser_folder_idx = folder_idx;
-    lv_obj_clean(list);
+    /* Lazy-load this folder's files from the SD card */
+    load_folder_tracks(folder_idx);
 
-    uint16_t start = Folder_TrackStart[folder_idx];
-    visible_count = Folder_TrackCount[folder_idx];
-    for (uint16_t i = 0; i < visible_count; i++)
-        visible_map[i] = start + i;
+    lv_obj_clean(list);
 
     /* Back button – only shown when there are multiple folders */
     if (Folder_Count > 1) {
@@ -768,20 +766,20 @@ static void rebuild_list_files(uint16_t folder_idx)
         lv_obj_add_flag(back_btn, LV_OBJ_FLAG_CLICKABLE);
 
         lv_obj_t *back_label = lv_label_create(back_btn);
-        char back_text[110];
+        char back_text[MAX_NAME_LEN + 10];
         snprintf(back_text, sizeof(back_text), LV_SYMBOL_LEFT "  %s", Folder_Name[folder_idx]);
         lv_label_set_text(back_label, back_text);
         lv_obj_add_style(back_label, &style_title, 0);
         lv_obj_set_grid_cell(back_label, LV_GRID_ALIGN_START, 0, 2, LV_GRID_ALIGN_CENTER, 0, 1);
     }
 
-    /* One button per track in this folder */
-    for (uint16_t i = 0; i < visible_count; i++) {
-        add_list_btn(list, visible_map[i]);
+    /* One button per track in this folder (local indices) */
+    for (uint16_t i = 0; i < current_track_count; i++) {
+        add_list_btn(list, i);
     }
 
     /* Highlight the currently-playing track if it belongs to this folder */
-    if (track_id >= start && track_id < start + visible_count) {
+    if (track_id < current_track_count) {
         _lv_demo_music_list_btn_check(track_id, true);
     }
 }
@@ -814,11 +812,13 @@ void _lv_demo_music_list_btn_check(uint32_t global_id, bool state)
 {
   if (browser_mode != BROWSER_FILES) return;
 
-  /* search children of list by user_data (= global track ID) */
+  /* search children of list by user_data (= local track ID) */
   uint32_t child_cnt = lv_obj_get_child_cnt(list);
   for (uint32_t i = 0; i < child_cnt; i++) {
     lv_obj_t *btn = lv_obj_get_child(list, i);
-    if ((intptr_t)lv_obj_get_user_data(btn) == (intptr_t)global_id) {
+    intptr_t ud = (intptr_t)lv_obj_get_user_data(btn);
+    if (ud == (intptr_t)-1) continue;       /* skip back button */
+    if (ud == (intptr_t)global_id) {
       lv_obj_t *icon = lv_obj_get_child(btn, 0);
       if (state) {
         lv_obj_add_state(btn, LV_STATE_CHECKED);
@@ -870,20 +870,15 @@ void _lv_demo_music_main_close(void)
 
 void _lv_demo_music_album_next(bool next)
 {
-  if (visible_count == 0) return;
+  if (current_track_count == 0) return;
 
-  /* find where the current track sits in the visible list */
-  uint16_t vis_id = 0;
-  for (uint16_t i = 0; i < visible_count; i++) {
-    if (visible_map[i] == track_id) { vis_id = i; break; }
-  }
-
+  uint16_t id = (track_id < current_track_count) ? (uint16_t)track_id : 0;
   if (next) {
-    vis_id = (vis_id + 1) % visible_count;
+    id = (id + 1) % current_track_count;
   } else {
-    vis_id = (vis_id == 0) ? visible_count - 1 : vis_id - 1;
+    id = (id == 0) ? current_track_count - 1 : id - 1;
   }
-  _lv_demo_music_play(visible_map[vis_id]);
+  _lv_demo_music_play(id);
 }
 void _lv_demo_music_play(uint32_t id)
 {
@@ -933,74 +928,78 @@ void remove_file_extension(char *file_name) {
     *last_dot = '\0'; 
   }
 }
-void LVGL_Search_Music() {        
-    ACTIVE_TRACK_CNT = 0;
+
+/* -----------------------------------------------------------------------
+ * load_folder_tracks  –  lazy-load one folder's MP3 filenames into
+ *                        the SD_Name / File_Name working arrays.
+ * ----------------------------------------------------------------------- */
+static void load_folder_tracks(uint16_t folder_idx)
+{
+    if ((int16_t)folder_idx == active_folder_idx) return;   /* already loaded */
+
+    current_track_count = Folder_retrieval(Folder_Path[folder_idx], ".mp3",
+                                           SD_Name, MAX_TRACKS_PER_FOLDER);
+    for (uint16_t i = 0; i < current_track_count; i++) {
+        strncpy(File_Name[i], SD_Name[i], MAX_NAME_LEN - 1);
+        File_Name[i][MAX_NAME_LEN - 1] = '\0';
+        remove_file_extension(File_Name[i]);
+    }
+    active_folder_idx = (int16_t)folder_idx;
+    ACTIVE_TRACK_CNT  = current_track_count;
+
+    /* Invalidate track_id so that playing any track in the new folder
+       is treated as a fresh start, not a resume of the old track. */
+    track_id = UINT32_MAX;
+    first_Flag = false;
+
+    ESP_LOGI("MUSIC", "Loaded folder[%d] \"%s\": %d tracks",
+             folder_idx, Folder_Name[folder_idx], current_track_count);
+}
+
+void LVGL_Search_Music() {
     Folder_Count = 0;
 
-    /* --- scan root --- */
-    uint16_t root_cnt = Folder_retrieval("/sdcard", ".mp3", SD_Name, 100);
+    /* --- count root MP3s (SD_Name used as temp buffer, overwritten each folder) --- */
+    uint16_t root_cnt = Folder_retrieval("/sdcard", ".mp3", SD_Name, MAX_TRACKS_PER_FOLDER);
     if (root_cnt > 0) {
         strcpy(Folder_Path[Folder_Count], "/sdcard");
         strcpy(Folder_Name[Folder_Count], "Root");
-        Folder_TrackStart[Folder_Count] = 0;
         Folder_TrackCount[Folder_Count] = root_cnt;
-        for (uint16_t i = 0; i < root_cnt; i++)
-            strcpy(SD_Dir[i], "/sdcard");
         Folder_Count++;
-        ACTIVE_TRACK_CNT = root_cnt;
     }
 
     /* --- scan one level of subdirectories --- */
-    static char subdir_names[20][100];  /* static: keeps it off the task stack */
-    uint16_t subdir_count = Dir_retrieval("/sdcard", subdir_names, 20);
-    for (uint16_t d = 0; d < subdir_count && ACTIVE_TRACK_CNT < 100 && Folder_Count < 20; d++) {
-        char subpath[110];
+    static char subdir_names[MAX_FOLDERS][MAX_NAME_LEN];  /* static: keeps it off the task stack */
+    uint16_t subdir_count = Dir_retrieval("/sdcard", subdir_names, MAX_FOLDERS);
+    for (uint16_t d = 0; d < subdir_count && Folder_Count < MAX_FOLDERS; d++) {
+        char subpath[MAX_NAME_LEN + 10];
         snprintf(subpath, sizeof(subpath), "/sdcard/%s", subdir_names[d]);
-        /* pass pointer to the next free row of SD_Name */
-        uint16_t sub_cnt = Folder_retrieval(subpath, ".mp3",
-                                            SD_Name + ACTIVE_TRACK_CNT,
-                                            100 - ACTIVE_TRACK_CNT);
-        if (sub_cnt > 0) {
-            strncpy(Folder_Path[Folder_Count], subpath, 99);
-            Folder_Path[Folder_Count][99] = '\0';
-            strncpy(Folder_Name[Folder_Count], subdir_names[d], 99);
-            Folder_Name[Folder_Count][99] = '\0';
-            Folder_TrackStart[Folder_Count] = ACTIVE_TRACK_CNT;
-            Folder_TrackCount[Folder_Count] = sub_cnt;
-            for (uint16_t i = 0; i < sub_cnt; i++)
-                strncpy(SD_Dir[ACTIVE_TRACK_CNT + i], subpath, 99);
+        uint16_t cnt = Folder_retrieval(subpath, ".mp3", SD_Name, MAX_TRACKS_PER_FOLDER);
+        if (cnt > 0) {
+            strncpy(Folder_Path[Folder_Count], subpath, MAX_NAME_LEN - 1);
+            Folder_Path[Folder_Count][MAX_NAME_LEN - 1] = '\0';
+            strncpy(Folder_Name[Folder_Count], subdir_names[d], MAX_NAME_LEN - 1);
+            Folder_Name[Folder_Count][MAX_NAME_LEN - 1] = '\0';
+            Folder_TrackCount[Folder_Count] = cnt;
             Folder_Count++;
-            ACTIVE_TRACK_CNT += sub_cnt;
         }
     }
 
-    /* fallback: treat everything as one root group so the rest of the code
-       never sees Folder_Count == 0 */
-    if (Folder_Count == 0 && ACTIVE_TRACK_CNT > 0) {
-        strcpy(Folder_Path[0], "/sdcard");
-        strcpy(Folder_Name[0], "Root");
-        Folder_TrackStart[0] = 0;
-        Folder_TrackCount[0] = ACTIVE_TRACK_CNT;
-        for (int i = 0; i < ACTIVE_TRACK_CNT; i++) strcpy(SD_Dir[i], "/sdcard");
-        Folder_Count = 1;
+    ESP_LOGI("MUSIC", "Scan complete: %d folders", Folder_Count);
+    for (uint16_t i = 0; i < Folder_Count; i++) {
+        ESP_LOGI("MUSIC", "  Folder[%d] \"%s\" — %d tracks",
+                 i, Folder_Name[i], Folder_TrackCount[i]);
     }
 
-    /* build display names (no extension) */
-    for (int i = 0; i < ACTIVE_TRACK_CNT; i++) {
-        strcpy(File_Name[i], SD_Name[i]);
-        remove_file_extension(File_Name[i]);
-    }
-
-    /* initialise visible_map to first folder so prev/next work even before
-       the list widget is built */
-    if (ACTIVE_TRACK_CNT > 0) {
-        visible_count = Folder_TrackCount[0];
-        for (uint16_t i = 0; i < visible_count; i++) visible_map[i] = Folder_TrackStart[0] + i;
+    /* Load first folder's tracks for initial playback */
+    if (Folder_Count > 0) {
+        load_folder_tracks(0);
         LVGL_Play_Music(0);
+        track_id = 0;   /* allow first play to be a resume, not a reload */
     }
 }
 void LVGL_Play_Music(uint32_t ID) {
-    Play_Music(SD_Dir[ID], SD_Name[ID]);   /* use per-track directory */
+    Play_Music(Folder_Path[active_folder_idx], SD_Name[ID]);
     LVGL_Pause_Music();
     strncpy(Audio_Name, File_Name[ID], sizeof(Audio_Name) - 1);
     Audio_Name[sizeof(Audio_Name) - 1] = '\0';

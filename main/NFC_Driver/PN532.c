@@ -43,7 +43,23 @@ static bool pn532_initialised = false;
 static const nfc_tag_mapping_t tag_map[] = {
     /* >>> ADD YOUR MAPPINGS HERE <<< */
     // { .uid = {0x04, 0xAB, 0xCD, 0xEF}, .uid_len = 4, .folder_name = "MyFolder" },
-    { .uid = {0xE0, 0xA3, 0x8D, 0x5F}, .uid_len = 4, .folder_name = "prova" },
+    {.uid = {0x23, 0x51, 0xD3, 0xAD}, .uid_len = 4, .folder_name = "01 Maja Geburt" },
+    { .uid = {0xC3, 0x57, 0x1C, 0xAE}, .uid_len = 4, .folder_name = "02 Der Schmetterlingsball" },
+    { .uid = {0xE3, 0x1E, 0x22, 0xAE}, .uid_len = 4, .folder_name = "03 Willi zieht aus" },
+    { .uid = {0xC3, 0xE0, 0xCF, 0xAE}, .uid_len = 4, .folder_name = "04 Majas Kuchenrezept" },
+    { .uid = {0xB3, 0xDD, 0xF6, 0xAD}, .uid_len = 4, .folder_name = "05 Die falsche Wespe" },
+    { .uid = {0x03, 0x62, 0x31, 0x15}, .uid_len = 4, .folder_name = "02-Regenbogenfisch" },
+    { .uid = {0xF3, 0x43, 0x1B, 0x17}, .uid_len = 4, .folder_name = "05-Kinderlied" },
+    { .uid = {0xA3, 0xAA, 0x60, 0x15}, .uid_len = 4, .folder_name = "06-Fiha2" },
+    { .uid = {0x83, 0x28, 0x50, 0xAE}, .uid_len = 4, .folder_name = "07-AliBaba" },
+    { .uid = {0x83, 0x6D, 0x62, 0xAE}, .uid_len = 4, .folder_name = "08-Lupo_capretti" }, 
+    { .uid = {0x83, 0x0A, 0x60, 0xAE}, .uid_len = 4, .folder_name = "09-Cappuccetto" },
+    { .uid = {0xA3, 0x74, 0xC3, 0xAD}, .uid_len = 4, .folder_name = "10-Cenerentola" }, 
+    { .uid = {0x33, 0xF1, 0xA0, 0x15}, .uid_len = 4, .folder_name = "11-Vivaldi" },
+    { .uid = {0x33, 0x4E, 0xF2, 0x16}, .uid_len = 4, .folder_name = "12-Slovak" },
+    { .uid = {0xD3, 0x50, 0x24, 0xAE}, .uid_len = 4, .folder_name = "13-Fiha" }, 
+    { .uid = {0xC3, 0xDA, 0x66, 0x17}, .uid_len = 4, .folder_name = "14-Weinachtslied" },
+    { .uid = {0x03, 0x1E, 0xC5, 0xAD}, .uid_len = 4, .folder_name = "23-Oceania_1" },     
 };
 #define TAG_MAP_COUNT  (sizeof(tag_map) / sizeof(tag_map[0]))
 
@@ -163,7 +179,7 @@ static int pn532_read_response(uint8_t *buf, uint8_t buf_len, uint32_t timeout_m
     uint8_t hdr[5];
     int n = pn532_uart_read(hdr, 5, timeout_ms);
     if (n < 5) {
-        ESP_LOGE(TAG, "Response header timeout (got %d bytes)", n);
+        ESP_LOGD(TAG, "Response header timeout (got %d bytes)", n);
         return -1;
     }
 
